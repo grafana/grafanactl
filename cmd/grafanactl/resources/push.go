@@ -2,7 +2,6 @@ package resources
 
 import (
 	"errors"
-	"fmt"
 
 	cmdconfig "github.com/grafana/grafanactl/cmd/grafanactl/config"
 	cmdio "github.com/grafana/grafanactl/cmd/grafanactl/io"
@@ -129,7 +128,8 @@ func pushCmd(configOpts *cmdconfig.Options) *cobra.Command {
 
 			resourcesList := resources.NewResources()
 
-			if err := reader.Read(ctx, resourcesList, filters, opts.Paths); err != nil {
+			readFailures, err := reader.ReadWithFailures(ctx, resourcesList, filters, opts.Paths)
+			if err != nil {
 				return err
 			}
 
@@ -162,21 +162,18 @@ func pushCmd(configOpts *cmdconfig.Options) *cobra.Command {
 				return err
 			}
 
+			failures := summary.FailedCount() + readFailures
 			printer := cmdio.Success
-			if summary.FailedCount() != 0 {
+			if failures != 0 {
 				printer = cmdio.Warning
 				if summary.SuccessCount() == 0 {
 					printer = cmdio.Error
 				}
 			}
 
-			printer(cmd.OutOrStdout(), "%d resources pushed, %d errors", summary.SuccessCount(), summary.FailedCount())
+			printer(cmd.OutOrStdout(), "%d resources pushed, %d errors", summary.SuccessCount(), failures)
 
-			if opts.OnError.FailOnErrors() && summary.FailedCount() > 0 {
-				return fmt.Errorf("%d resource(s) failed to push", summary.FailedCount())
-			}
-
-			return nil
+			return opts.OnError.operationError(ctx, "push", summary.FailedCount(), readFailures)
 		},
 	}
 

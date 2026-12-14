@@ -1,8 +1,11 @@
 package resources
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 
+	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/spf13/pflag"
 )
 
@@ -53,4 +56,25 @@ func (m OnErrorMode) Validate() error {
 	default:
 		return fmt.Errorf("invalid --on-error value %q: must be one of ignore, fail, abort", string(m))
 	}
+}
+
+func (m OnErrorMode) operationError(ctx context.Context, operation string, remoteFailures, localFailures int) error {
+	if localFailures > 0 {
+		logging.FromContext(ctx).Warn("Local resource errors",
+			slog.String("operation", operation), slog.Int("failures", localFailures))
+	}
+
+	if !m.FailOnErrors() {
+		return nil
+	}
+
+	if localFailures > 0 {
+		return fmt.Errorf("%s encountered %d local error(s) and %d remote error(s)", operation, localFailures, remoteFailures)
+	}
+
+	if remoteFailures > 0 {
+		return fmt.Errorf("%d resource(s) failed to %s", remoteFailures, operation)
+	}
+
+	return nil
 }

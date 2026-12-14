@@ -45,9 +45,10 @@ type FSWriter struct {
 	StopOnError bool
 }
 
-func (writer *FSWriter) Write(ctx context.Context, resources *resources.Resources) error {
+// Write writes resources to disk and counts failures that were skipped.
+func (writer *FSWriter) Write(ctx context.Context, resources *resources.Resources) (int, error) {
 	if resources.Len() == 0 {
-		return nil
+		return 0, nil
 	}
 
 	logger := logging.FromContext(ctx).With(slog.String("path", writer.Path))
@@ -55,20 +56,22 @@ func (writer *FSWriter) Write(ctx context.Context, resources *resources.Resource
 
 	// Create the directory if it doesn't exist
 	if err := ensureDirectoryExists(writer.Path); err != nil {
-		return err
+		return 0, err
 	}
 
+	failures := 0
 	for _, resource := range resources.AsList() {
 		if err := writer.writeSingle(resource); err != nil {
 			if writer.StopOnError {
-				return err
+				return failures, err
 			}
 
+			failures++
 			logger.Warn("could not write resource: skipping", slog.String("kind", resource.Kind()), logs.Err(err))
 		}
 	}
 
-	return nil
+	return failures, nil
 }
 
 func (writer *FSWriter) writeSingle(resource *resources.Resource) error {

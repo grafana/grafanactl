@@ -117,7 +117,8 @@ This command validates its inputs against a remote Grafana instance.
 
 			resourcesList := resources.NewResources()
 
-			if err := reader.Read(ctx, resourcesList, filters, opts.Paths); err != nil {
+			readFailures, err := reader.ReadWithFailures(ctx, resourcesList, filters, opts.Paths)
+			if err != nil {
 				return err
 			}
 
@@ -139,16 +140,18 @@ This command validates its inputs against a remote Grafana instance.
 				return err
 			}
 
-			if summary.FailedCount() == 0 && opts.IO.OutputFormat == "text" {
-				cmdio.Success(cmd.OutOrStdout(), "No errors found.")
-				return nil
-			}
-
-			if opts.IO.OutputFormat == "text" {
+			switch {
+			case opts.IO.OutputFormat == "text" && summary.FailedCount() > 0:
 				if err := codec.Encode(cmd.OutOrStdout(), summary); err != nil {
 					return err
 				}
-			} else {
+			case opts.IO.OutputFormat == "text":
+				if readFailures == 0 {
+					cmdio.Success(cmd.OutOrStdout(), "No errors found.")
+				}
+			default:
+				// Structured output lists remote validation failures. Local read errors
+				// are logged separately and still affect the exit status.
 				printableSummary := struct {
 					Failures []map[string]string `json:"failures" yaml:"failures"`
 				}{
@@ -171,11 +174,7 @@ This command validates its inputs against a remote Grafana instance.
 				}
 			}
 
-			if opts.OnError.FailOnErrors() && summary.FailedCount() > 0 {
-				return fmt.Errorf("%d resource(s) failed to validate", summary.FailedCount())
-			}
-
-			return nil
+			return opts.OnError.operationError(ctx, "validate", summary.FailedCount(), readFailures)
 		},
 	}
 

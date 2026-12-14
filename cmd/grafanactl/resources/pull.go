@@ -2,7 +2,6 @@ package resources
 
 import (
 	"errors"
-	"fmt"
 
 	cmdconfig "github.com/grafana/grafanactl/cmd/grafanactl/config"
 	cmdio "github.com/grafana/grafanactl/cmd/grafanactl/io"
@@ -134,27 +133,29 @@ func pullCmd(configOpts *cmdconfig.Options) *cobra.Command {
 				StopOnError: opts.OnError.StopOnError(),
 			}
 
-			if err := writer.Write(ctx, &res.Resources); err != nil {
+			writeFailures, err := writer.Write(ctx, &res.Resources)
+			if err != nil {
 				return err
 			}
 
 			pullSummary := res.PullSummary
+			successes := pullSummary.SuccessCount()
+			if writeFailures > 0 {
+				successes = res.Resources.Len() - writeFailures
+			}
+			failures := pullSummary.FailedCount() + writeFailures
 
 			printer := cmdio.Success
-			if pullSummary.FailedCount() != 0 {
+			if failures != 0 {
 				printer = cmdio.Warning
-				if pullSummary.SuccessCount() == 0 {
+				if successes == 0 {
 					printer = cmdio.Error
 				}
 			}
 
-			printer(cmd.OutOrStdout(), "%d resources pulled, %d errors", pullSummary.SuccessCount(), pullSummary.FailedCount())
+			printer(cmd.OutOrStdout(), "%d resources pulled, %d errors", successes, failures)
 
-			if opts.OnError.FailOnErrors() && pullSummary.FailedCount() > 0 {
-				return fmt.Errorf("%d resource(s) failed to pull", pullSummary.FailedCount())
-			}
-
-			return nil
+			return opts.OnError.operationError(ctx, "pull", pullSummary.FailedCount(), writeFailures)
 		},
 	}
 

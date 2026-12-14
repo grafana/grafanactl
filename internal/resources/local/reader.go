@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/grafana/grafana-app-sdk/logging"
 	"github.com/grafana/grafanactl/internal/format"
@@ -56,26 +57,33 @@ type FSReader struct {
 	MaxConcurrentReads int
 }
 
-// Read reads all resources from the filesystem and returns them as an unstructured list.
+// Read reads resources from the filesystem into dst.
 func (reader *FSReader) Read(
 	ctx context.Context, dst *resources.Resources, filters resources.Filters, paths []string,
 ) error {
+	_, err := reader.ReadWithFailures(ctx, dst, filters, paths)
+	return err
+}
+
+// ReadWithFailures reads resources into dst and counts failures that were skipped.
+func (reader *FSReader) ReadWithFailures(
+	ctx context.Context, dst *resources.Resources, filters resources.Filters, paths []string,
+) (int, error) {
 	logger := logging.FromContext(ctx).With(slog.String("component", "fs_reader"))
 
 	if len(paths) == 0 {
 		logger.Debug("no paths or resources to read")
-		return nil
+		return 0, nil
 	}
 
-	if reader.MaxConcurrentReads < 1 {
-		reader.MaxConcurrentReads = 1
-	}
+	maxConcurrentReads := max(1, reader.MaxConcurrentReads)
+	var failures atomic.Int64
 
 	// Error group & channel for coordinating the reading and processing of resources.
 	gr, ctx := errgroup.WithContext(ctx)
 
 	// Read directories.
-	pathCh := make(chan string, reader.MaxConcurrentReads)
+	pathCh := make(chan string, maxConcurrentReads)
 	gr.Go(func() error {
 		defer close(pathCh)
 
@@ -86,6 +94,7 @@ func (reader *FSReader) Read(
 					return err
 				}
 
+				failures.Add(1)
 				logger.Warn("Failed to stat path", slog.String("path", path), logs.Err(err))
 				continue
 			}
@@ -112,6 +121,7 @@ func (reader *FSReader) Read(
 					if reader.StopOnError {
 						return err
 					}
+					failures.Add(1)
 					logger.Warn("Failed to traverse directory", slog.String("path", path), logs.Err(err))
 					return nil
 				}
@@ -136,12 +146,12 @@ func (reader *FSReader) Read(
 		return nil
 	})
 
-	resCh := make(chan readResult, reader.MaxConcurrentReads)
+	resCh := make(chan readResult, maxConcurrentReads)
 	gr.Go(func() error {
 		defer close(resCh)
 
 		readg, ctx := errgroup.WithContext(ctx)
-		readg.SetLimit(reader.MaxConcurrentReads)
+		readg.SetLimit(maxConcurrentReads)
 
 		for path := range pathCh {
 			readg.Go(func() error {
@@ -153,6 +163,7 @@ func (reader *FSReader) Read(
 						return fmt.Errorf("failed to read file %s: %w", path, err)
 					}
 
+					failures.Add(1)
 					logger.Warn("failed to read file", slog.String("path", path), logs.Err(err))
 					return nil
 				}
@@ -215,7 +226,8 @@ func (reader *FSReader) Read(
 		return nil
 	})
 
-	return gr.Wait()
+	err := gr.Wait()
+	return int(failures.Load()), err
 }
 
 // ReadFile reads a resource from a file.
